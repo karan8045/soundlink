@@ -16,8 +16,10 @@ from .audio_io import AudioEngine
 from .modem import (
     DEFAULT_TONE_MS,
     PROFILES,
+    SAMPLE_RATE,
     SPEED_PRESETS,
     encode_message,
+    generate_test_beacon,
     run_loopback,
 )
 
@@ -61,6 +63,11 @@ class ModeRequest(BaseModel):
 
 class SensitivityRequest(BaseModel):
     threshold_scale: float = Field(..., ge=0.25, le=4.0)
+
+
+class TestToneRequest(BaseModel):
+    mode: Literal["audible", "ultrasonic"] = "audible"
+    output_device: Optional[int] = None
 
 
 class LoopbackRequest(BaseModel):
@@ -159,6 +166,23 @@ async def listener_start(req: Optional[ListenerStartRequest] = None):
 @app.post("/api/listener/stop")
 async def listener_stop():
     return engine.stop_listener()
+
+
+@app.post("/api/test-tone")
+async def play_test_tone(req: TestToneRequest):
+    engine.set_mode(req.mode)
+    audio, duration_s = generate_test_beacon(mode=req.mode, sample_rate=SAMPLE_RATE)
+    try:
+        engine.play_waveform(audio, sample_rate=SAMPLE_RATE, device=req.output_device, blocking=False)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    profile = PROFILES[req.mode]
+    return {
+        "mode": req.mode,
+        "duration_s": round(duration_s, 3),
+        "sequence": ["SYNC", "0", "1", "SYNC"],
+        "freqs": profile.symbol_freqs,
+    }
 
 
 @app.post("/api/loopback")

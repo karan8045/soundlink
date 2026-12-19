@@ -8,31 +8,37 @@ Send and receive UTF-8 text messages between laptops/devices using **pure sound 
 Sound Modem/
 ├── backend/
 │   ├── __init__.py
-│   ├── modem.py        # AFSK modulator/demodulator, CRC-8, Hann FFT, edge detector
-│   ├── audio_io.py     # sounddevice I/O streams & telemetry replay engine
-│   └── main.py         # FastAPI REST endpoints, static hosting & /ws/telemetry
+│   ├── modem.py        # Wideband non-harmonic AFSK modem, CRC-8, local-SNR FFT
+│   ├── audio_io.py     # sounddevice I/O streams, sample-rate fallback & telemetry
+│   └── main.py         # FastAPI REST endpoints, beacon & /ws/telemetry stream
 ├── frontend/
 │   ├── index.html      # Single-page RF/acoustic telemetry HUD
 │   ├── style.css       # Dark-mode HUD styling (system fonts only — zero CDN calls)
 │   └── app.js          # Live WebSocket telemetry, Canvas spectrogram & controls
 ├── tests/
-│   └── test_modem.py   # End-to-end modem, noise, reverb, CRC & API tests
+│   └── test_modem.py   # Loopback, noise, clipping, rumble, reverb, 48 kHz & API tests
 ├── requirements.txt
 └── README.md
 ```
 
-## Frequency Profiles
+## Frequency Profiles (Wideband Non-Harmonic)
 
-| Mode | Bit `0` | Bit `1` | `SYNC` | Waterfall Band |
-| :--- | :--- | :--- | :--- | :--- |
-| **Audible** *(default)* | `1000 Hz` | `2000 Hz` | `3000 Hz` | `500–4000 Hz` |
-| **Ultrasonic** *(stealth)* | `17000 Hz` | `18000 Hz` | `19000 Hz` | `16000–20000 Hz` |
+Standard laptop speakers and microphones cap out at ~22 kHz (Nyquist limit at 44.1 kHz sample rate), so MHz isn't physically possible over speakers. Instead, SoundLink uses **maximally spaced, non-harmonic kHz bands** (no harmonic collisions up to the 7th harmonic!) so speaker distortion never mimics another bit:
 
-- **Sample rate:** `44100 Hz` mono (`float32`)
-- **Timing:** `80 ms` tone / `25 ms` silence gap (Normal default); Slow (`140 ms / 40 ms`), Fast (`45 ms / 18 ms`)
-- **Envelope:** 10% raised-cosine fade-in / fade-out per tone to prevent speaker clicks
+| Mode | Bit `0` | Bit `1` | `SYNC` | Min Gap | Waterfall Band |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Audible** *(default)* | `850 Hz` | `3000 Hz` | `5550 Hz` | **`2150 Hz`** | `400–6500 Hz` |
+| **Ultrasonic** *(stealth)* | `16000 Hz` | `18000 Hz` | `20000 Hz` | **`2000 Hz`** | `15000–21000 Hz` |
+
+### Acoustic Reliability Features
+- **Per-symbol local SNR detection:** Compares each tone against its own surrounding guard-ring noise floor (`±850 Hz`), so low-end room rumble or fan noise never blinds `Bit 1` or `SYNC`.
+- **Harmonic-free spacing & `±250 Hz` tolerance:** Eliminates false triggers from nonlinear speaker distortion (`2f`, `3f`).
+- **Inter-symbol dominance gate:** Rejects broadband claps, speech, and rustling.
+- **Speaker pre-emphasis:** Slightly boosts higher-frequency tones (`0.78 / 0.86 / 0.92` in Audible; `0.85 / 0.90 / 0.95` in Ultrasonic) to compensate for laptop speaker roll-off.
+- **Multi-frame gap + energy-drop edge detector:** Cleanly splits consecutive identical bits (`00`, `11`) even in echoey rooms.
+- **Automatic sample-rate adaptation:** Detects and adapts to `44.1 kHz` or `48 kHz` microphones automatically.
 - **Packet format:** `[SYNC (2x)] -> [UTF-8 payload] -> [CRC-8 (0x07)] -> [SYNC (2x)]`
-- **Detection:** Zero-padded Hann-window FFT (`±150 Hz` tolerance), tonal SNR rejection, adaptive noise floor, silence-gap **and** energy-drop edge detection for consecutive identical bits (`00`, `11`).
+- **Timing:** Normal `90 ms` tone / `35 ms` gap (default); Slow (`150 ms / 50 ms`), Fast (`55 ms / 25 ms`).
 
 ## Quick Start (macOS)
 
@@ -45,13 +51,16 @@ uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 Open **http://127.0.0.1:8000** in Chrome or Safari.
 
-> **macOS Microphone Permission:** The first time you click **Start Mic**, macOS will prompt your terminal/Python app for Microphone access. Allow it so `sounddevice` can capture live audio.
+> **macOS Tips:**
+> - Allow **Microphone permission** when you first click **Start Mic**.
+> - In macOS Control Center (orange mic icon while listening), set Mic Mode to **Standard** — **Voice Isolation** actively filters out sine-wave tones!
 
 ## Demo & Testing
 
-1. **Instant Software Loopback (no speakers/mic needed):** Click **Test Loopback** in the HUD to run the generated waveform straight through the decoder and watch the horizontal spectrogram waterfall light up at `1000 / 2000 / 3000 Hz`.
-2. **Air-gap Transfer:** Open SoundLink on Laptop A and Laptop B (or test on one MacBook with mic on), click **Start Mic** on the receiver, and click **Transmit via Sound** on the transmitter.
-3. **Automated Tests:**
+1. **Beacon Sweep:** Click **Start Mic** then **Beacon** to play `SYNC → 0 → 1 → SYNC` and verify all three bands (`850 / 3000 / 5550 Hz`) light up on the waterfall spectrogram.
+2. **Software Loopback:** Click **Loopback** to verify encoding, CRC-8, and animated waterfall decoding directly in memory.
+3. **Air-gap Transfer:** Open SoundLink on two laptops (or bounce speaker → mic on one MacBook), click **Start Mic**, and click **Transmit via Sound**.
+4. **Automated Tests:**
    ```bash
    python -m unittest discover -s tests -v
    ```

@@ -1,8 +1,19 @@
 """Core AFSK (Audio Frequency-Shift Keying) modulation and demodulation engine.
 
-Supports two switchable frequency profiles:
-- audible:    1000 Hz (0), 2000 Hz (1), 3000 Hz (SYNC), spectrum 500-4000 Hz
-- ultrasonic: 17000 Hz (0), 18000 Hz (1), 19000 Hz (SYNC), spectrum 16000-20000 Hz
+Designed for maximum real-world speaker-to-microphone reliability using
+wideband, non-harmonic frequency spacing (zero harmonic collisions up to the 7th):
+
+- audible (default):
+    0    =  850 Hz
+    1    = 3000 Hz  (2,150 Hz above 0)
+    SYNC = 5550 Hz  (2,550 Hz above 1, 4,700 Hz total spread)
+    Spectrum band: 400-6500 Hz, tolerance: ±250 Hz
+
+- ultrasonic (stealth):
+    0    = 16000 Hz
+    1    = 18000 Hz (2,000 Hz above 0)
+    SYNC = 20000 Hz (2,000 Hz above 1, 4,000 Hz total spread, under 22.05 kHz Nyquist)
+    Spectrum band: 15000-21000 Hz, tolerance: ±250 Hz
 
 Packet format:
     [SYNC (2x tone_ms)] -> [UTF-8 payload bytes (MSB first)]
@@ -11,7 +22,6 @@ Packet format:
 
 from __future__ import annotations
 
-import math
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Literal, Optional, Tuple
@@ -20,10 +30,10 @@ import numpy as np
 from scipy.signal import get_window
 
 SAMPLE_RATE = 44100
-DEFAULT_TONE_MS = 80
-DEFAULT_GAP_MS = 25
-DEFAULT_AMPLITUDE = 0.75
-DEFAULT_TOLERANCE_HZ = 150.0
+DEFAULT_TONE_MS = 90
+DEFAULT_GAP_MS = 35
+DEFAULT_AMPLITUDE = 0.85
+DEFAULT_TOLERANCE_HZ = 250.0
 SPECTRUM_BINS = 160
 
 ModeName = Literal["audible", "ultrasonic"]
@@ -39,7 +49,13 @@ class FrequencyProfile:
     spec_min: float
     spec_max: float
     tolerance_hz: float = DEFAULT_TOLERANCE_HZ
-    min_threshold: float = 0.015
+    min_threshold: float = 0.004
+    # Subtle pre-emphasis compensates for laptop tweeter/mic roll-off at higher kHz
+    tx_gain_0: float = 0.78
+    tx_gain_1: float = 0.85
+    tx_gain_sync: float = 0.92
+    # Lower SNR gate slightly when frequencies sit near speaker roll-off
+    min_local_snr: float = 4.0
 
     @property
     def symbol_freqs(self) -> Dict[str, float]:
@@ -49,36 +65,52 @@ class FrequencyProfile:
             "SYNC": self.freq_sync,
         }
 
+    @property
+    def symbol_gains(self) -> Dict[str, float]:
+        return {
+            "0": self.tx_gain_0,
+            "1": self.tx_gain_1,
+            "SYNC": self.tx_gain_sync,
+        }
+
 
 PROFILES: Dict[ModeName, FrequencyProfile] = {
     "audible": FrequencyProfile(
         name="audible",
-        label="Audible (1/2/3 kHz)",
-        freq_0=1000.0,
-        freq_1=2000.0,
-        freq_sync=3000.0,
-        spec_min=500.0,
-        spec_max=4000.0,
-        tolerance_hz=150.0,
-        min_threshold=0.018,
+        label="Audible (0.85/3.0/5.55 kHz)",
+        freq_0=850.0,
+        freq_1=3000.0,
+        freq_sync=5550.0,
+        spec_min=400.0,
+        spec_max=6500.0,
+        tolerance_hz=250.0,
+        min_threshold=0.004,
+        tx_gain_0=0.78,
+        tx_gain_1=0.86,
+        tx_gain_sync=0.92,
+        min_local_snr=3.8,
     ),
     "ultrasonic": FrequencyProfile(
         name="ultrasonic",
-        label="Ultrasonic (17/18/19 kHz)",
-        freq_0=17000.0,
+        label="Ultrasonic (16/18/20 kHz)",
+        freq_0=16000.0,
         freq_1=18000.0,
-        freq_sync=19000.0,
-        spec_min=16000.0,
-        spec_max=20000.0,
-        tolerance_hz=150.0,
-        min_threshold=0.004,
+        freq_sync=20000.0,
+        spec_min=15000.0,
+        spec_max=21000.0,
+        tolerance_hz=250.0,
+        min_threshold=0.002,
+        tx_gain_0=0.85,
+        tx_gain_1=0.90,
+        tx_gain_sync=0.95,
+        min_local_snr=3.2,
     ),
 }
 
 SPEED_PRESETS: Dict[str, Dict[str, int]] = {
-    "slow": {"tone_ms": 140, "gap_ms": 40},
-    "normal": {"tone_ms": 80, "gap_ms": 25},
-    "fast": {"tone_ms": 45, "gap_ms": 18},
+    "slow": {"tone_ms": 150, "gap_ms": 50},
+    "normal": {"tone_ms": 90, "gap_ms": 35},
+    "fast": {"tone_ms": 55, "gap_ms": 25},
 }
 
 
@@ -90,11 +122,11 @@ def resolve_profile(mode: str) -> FrequencyProfile:
 
 
 def default_gap_for_tone(tone_ms: int) -> int:
-    """Return exact 25 ms gap for default 80 ms tones, scaling smoothly for other speeds."""
+    """Return preset gap when matching a preset, otherwise scale gracefully."""
     for preset in SPEED_PRESETS.values():
         if preset["tone_ms"] == tone_ms:
             return preset["gap_ms"]
-    return max(12, min(60, int(round(tone_ms * 0.3125))))
+    return max(18, min(70, int(round(tone_ms * 0.39))))
 
 
 def crc8(data: bytes, poly: int = 0x07, init: int = 0x00) -> int:
@@ -143,6 +175,33 @@ def generate_tone(
     return wave.astype(np.float32)
 
 
+def generate_test_beacon(
+    mode: ModeName = "audible",
+    sample_rate: int = SAMPLE_RATE,
+) -> Tuple[np.ndarray, float]:
+    """Generate a quick acoustic test sweep: SYNC -> 0 -> 1 -> SYNC.
+
+    Lets users verify speaker -> mic pickup and see all three bands light up
+    on the waterfall spectrogram in under 1.5 seconds.
+    """
+    profile = resolve_profile(mode)
+    gap = np.zeros(int(round(sample_rate * 0.08)), dtype=np.float32)
+    lead = np.zeros(int(round(sample_rate * 0.08)), dtype=np.float32)
+    seq = [
+        lead,
+        generate_tone(profile.freq_sync, 220.0, sample_rate, profile.tx_gain_sync),
+        gap,
+        generate_tone(profile.freq_0, 260.0, sample_rate, profile.tx_gain_0),
+        gap,
+        generate_tone(profile.freq_1, 260.0, sample_rate, profile.tx_gain_1),
+        gap,
+        generate_tone(profile.freq_sync, 220.0, sample_rate, profile.tx_gain_sync),
+        lead,
+    ]
+    audio = np.concatenate(seq).astype(np.float32)
+    return audio, len(audio) / float(sample_rate)
+
+
 @dataclass
 class EncodedPacket:
     message: str
@@ -185,19 +244,19 @@ def encode_message(
     gap_ms: Optional[int] = None,
     sample_rate: int = SAMPLE_RATE,
     amplitude: float = DEFAULT_AMPLITUDE,
-    lead_silence_ms: int = 100,
-    trail_silence_ms: int = 120,
+    lead_silence_ms: int = 120,
+    trail_silence_ms: int = 160,
 ) -> EncodedPacket:
-    """Encode a UTF-8 string into an AFSK float32 audio waveform."""
+    """Encode a UTF-8 string into an AFSK float32 audio waveform with pre-emphasis."""
     if not isinstance(message, str) or len(message) == 0:
         raise ValueError("Message must be a non-empty string.")
-    if tone_ms < 20 or tone_ms > 500:
-        raise ValueError("tone_ms must be between 20 and 500.")
+    if tone_ms < 25 or tone_ms > 500:
+        raise ValueError("tone_ms must be between 25 and 500.")
 
     profile = resolve_profile(mode)
     resolved_gap_ms = default_gap_for_tone(tone_ms) if gap_ms is None else int(gap_ms)
-    if resolved_gap_ms < 8 or resolved_gap_ms > 200:
-        raise ValueError("gap_ms must be between 8 and 200.")
+    if resolved_gap_ms < 10 or resolved_gap_ms > 200:
+        raise ValueError("gap_ms must be between 10 and 200.")
 
     payload_bytes = message.encode("utf-8")
     crc_val = crc8(payload_bytes)
@@ -205,9 +264,16 @@ def encode_message(
     crc_bits = f"{crc_val:08b}"
     raw_bits = payload_bits + crc_bits
 
-    sync_tone = generate_tone(profile.freq_sync, tone_ms * 2.0, sample_rate, amplitude)
-    tone_0 = generate_tone(profile.freq_0, float(tone_ms), sample_rate, amplitude)
-    tone_1 = generate_tone(profile.freq_1, float(tone_ms), sample_rate, amplitude)
+    gain_scale = amplitude / DEFAULT_AMPLITUDE
+    sync_tone = generate_tone(
+        profile.freq_sync, tone_ms * 2.0, sample_rate, min(0.96, profile.tx_gain_sync * gain_scale)
+    )
+    tone_0 = generate_tone(
+        profile.freq_0, float(tone_ms), sample_rate, min(0.96, profile.tx_gain_0 * gain_scale)
+    )
+    tone_1 = generate_tone(
+        profile.freq_1, float(tone_ms), sample_rate, min(0.96, profile.tx_gain_1 * gain_scale)
+    )
     gap = np.zeros(max(1, int(round(sample_rate * resolved_gap_ms / 1000.0))), dtype=np.float32)
 
     segments: List[np.ndarray] = []
@@ -258,7 +324,9 @@ class FrameAnalysis:
     signal_level: float
     noise_floor: float
     threshold: float
+    snr_db: float
     symbol_energies: Dict[str, float]
+    symbol_snrs: Dict[str, float]
     timestamp: float = field(default_factory=time.time)
 
 
@@ -293,14 +361,14 @@ class DecodedPacket:
 
 
 class AFSKDecoder:
-    """Streaming Hann-window FFT AFSK demodulator with energy-drop edge detection.
+    """Robust streaming Hann-window FFT AFSK demodulator.
 
-    Handles:
-    - Both Audible (1/2/3 kHz) and Ultrasonic (17/18/19 kHz) profiles
-    - Consecutive identical bits (00, 11) via silence-gap AND energy-drop edge detection
-    - Slow / Normal / Fast speeds seamlessly without requiring hardcoded tone_ms
-    - Adaptive noise-floor rejection plus configurable sensitivity threshold
-    - Crisp zero-padded FFT bins for real-time spectrogram rendering
+    Key acoustic reliability features:
+    - Wide non-harmonic tone spacing (850/3000/5550 Hz audible, 16/18/20 kHz ultrasonic)
+    - Per-symbol local SNR evaluation (low-end room rumble never blinds SYNC/Bit-1)
+    - Inter-symbol dominance check (rejects broadband claps, speech, and rustling)
+    - Multi-frame gap confirmation + energy-drop edge detection for clean 00/11 splits
+    - Dynamic sample-rate aware FFT masks (handles 44.1 kHz & 48 kHz mics accurately)
     """
 
     def __init__(
@@ -314,19 +382,15 @@ class AFSKDecoder:
         threshold_scale: float = 1.0,
         on_packet: Optional[Callable[[DecodedPacket], None]] = None,
     ) -> None:
-        self.sample_rate = sample_rate
-        self.window_size = window_size
-        self.fft_size = fft_size
-        self.hop_size = hop_size
-        self.spectrum_bins = spectrum_bins
+        self.sample_rate = int(sample_rate)
+        self.window_size = int(window_size)
+        self.fft_size = int(fft_size)
+        self.hop_size = int(hop_size)
+        self.spectrum_bins = int(spectrum_bins)
         self.threshold_scale = float(threshold_scale)
         self.on_packet = on_packet
 
-        self._window = get_window("hann", window_size, fftbins=True).astype(np.float32)
-        # Coherent gain normalization so a unit-amplitude sine wave reads ~1.0 at peak
-        self._window_scale = float(2.0 / np.sum(self._window))
-        self._freqs = np.fft.rfftfreq(fft_size, d=1.0 / sample_rate)
-        self._hop_ms = (hop_size / float(sample_rate)) * 1000.0
+        self._rebuild_fft_basis()
 
         self.profile: FrequencyProfile = resolve_profile(mode)
         self._setup_profile_masks()
@@ -335,17 +399,45 @@ class AFSKDecoder:
         self._packet_counter = 0
         self.reset_state(keep_mode=True)
 
+    def _rebuild_fft_basis(self) -> None:
+        self._window = get_window("hann", self.window_size, fftbins=True).astype(np.float32)
+        self._window_scale = float(2.0 / np.sum(self._window))
+        self._freqs = np.fft.rfftfreq(self.fft_size, d=1.0 / self.sample_rate)
+        self._hop_ms = (self.hop_size / float(self.sample_rate)) * 1000.0
+
+    def set_sample_rate(self, sample_rate: int) -> None:
+        sr = int(round(sample_rate))
+        if sr > 0 and sr != self.sample_rate:
+            self.sample_rate = sr
+            # Keep roughly ~17 ms window & ~8.7 ms hop even at 48 kHz
+            self.window_size = max(512, int(round(sr * 0.0174)))
+            self.hop_size = max(256, self.window_size // 2)
+            self._rebuild_fft_basis()
+            self._setup_profile_masks()
+            self.reset_state(keep_mode=True)
+
     def _setup_profile_masks(self) -> None:
         p = self.profile
         self._band_mask = (self._freqs >= p.spec_min) & (self._freqs <= p.spec_max)
         self._band_freqs = self._freqs[self._band_mask]
-        self._band_indices = np.nonzero(self._band_mask)[0]
 
         self._sym_masks: Dict[str, np.ndarray] = {}
+        self._sym_noise_masks: Dict[str, np.ndarray] = {}
+        self._sym_freqs_map: Dict[str, np.ndarray] = {}
         for sym, freq in p.symbol_freqs.items():
-            self._sym_masks[sym] = (self._freqs >= (freq - p.tolerance_hz)) & (
+            sig_mask = (self._freqs >= (freq - p.tolerance_hz)) & (
                 self._freqs <= (freq + p.tolerance_hz)
             )
+            # Local guard-ring noise mask around each tone (±850 Hz, excluding ±310 Hz core)
+            # gives per-symbol SNR resistant to low-frequency rumble & tilt!
+            noise_mask = (
+                (self._freqs >= max(p.spec_min, freq - 850.0))
+                & (self._freqs <= min(p.spec_max, freq + 850.0))
+                & ~((self._freqs >= (freq - (p.tolerance_hz + 60.0))) & (self._freqs <= (freq + (p.tolerance_hz + 60.0))))
+            )
+            self._sym_masks[sym] = sig_mask
+            self._sym_noise_masks[sym] = noise_mask
+            self._sym_freqs_map[sym] = self._freqs[sig_mask]
 
         # Precompute index ranges for max-pooling spectrogram to exact SPECTRUM_BINS
         edges = np.linspace(p.spec_min, p.spec_max, self.spectrum_bins + 1)
@@ -367,7 +459,7 @@ class AFSKDecoder:
         self.reset_state(keep_mode=True)
 
     def set_threshold_scale(self, scale: float) -> None:
-        self.threshold_scale = max(0.25, min(4.0, float(scale)))
+        self.threshold_scale = max(0.2, min(4.0, float(scale)))
 
     def reset_state(self, keep_mode: bool = True) -> None:
         if not keep_mode:
@@ -401,12 +493,14 @@ class AFSKDecoder:
             signal_level=0.0,
             noise_floor=self._noise_floor,
             threshold=self._effective_threshold(),
+            snr_db=0.0,
             symbol_energies={"0": 0.0, "1": 0.0, "SYNC": 0.0},
+            symbol_snrs={"0": 0.0, "1": 0.0, "SYNC": 0.0},
         )
 
     def _effective_threshold(self) -> float:
         base = self.profile.min_threshold * self.threshold_scale
-        adaptive = self._noise_floor * 3.4 * self.threshold_scale
+        adaptive = self._noise_floor * 2.8 * self.threshold_scale
         return max(base, adaptive)
 
     @property
@@ -425,57 +519,82 @@ class AFSKDecoder:
         windowed = chunk * self._window
         spectrum_mag = np.abs(np.fft.rfft(windowed, n=self.fft_size)) * self._window_scale
 
-        # Per-symbol peak magnitude within ±tolerance_hz
+        # Per-symbol peak magnitude, exact frequency, and local guard-ring SNR
         sym_energies: Dict[str, float] = {}
-        for sym, mask in self._sym_masks.items():
-            sym_energies[sym] = float(np.max(spectrum_mag[mask])) if np.any(mask) else 0.0
+        sym_peaks_hz: Dict[str, float] = {}
+        sym_snrs: Dict[str, float] = {}
+        for sym in ("0", "1", "SYNC"):
+            sig_mask = self._sym_masks[sym]
+            if np.any(sig_mask):
+                vals = spectrum_mag[sig_mask]
+                idx = int(np.argmax(vals))
+                mag = float(vals[idx])
+                sym_energies[sym] = mag
+                sym_peaks_hz[sym] = float(self._sym_freqs_map[sym][idx])
+                nmask = self._sym_noise_masks[sym]
+                local_floor = float(np.median(spectrum_mag[nmask])) if np.any(nmask) else 1e-9
+                sym_snrs[sym] = mag / max(local_floor, 1e-6)
+            else:
+                sym_energies[sym] = 0.0
+                sym_peaks_hz[sym] = self.profile.symbol_freqs[sym]
+                sym_snrs[sym] = 0.0
 
-        # Monitored band stats
+        # Monitored band stats for spectrogram & fallback display
         band_mags = spectrum_mag[self._band_mask]
         peak_local_idx = int(np.argmax(band_mags))
-        peak_mag = float(band_mags[peak_local_idx])
-        peak_freq = float(self._band_freqs[peak_local_idx])
-        band_median = float(np.median(band_mags)) + 1e-9
+        global_peak_mag = float(band_mags[peak_local_idx])
+        global_peak_freq = float(self._band_freqs[peak_local_idx])
 
-        # Resample monitored band to fixed bin count using max-pooling per bin so thin
-        # tone lines stay razor-sharp on the waterfall spectrogram.
+        # Max-pool spectrogram to fixed bin count so narrow tone bands look razor-sharp
         pooled = np.empty(self.spectrum_bins, dtype=np.float32)
         n_band = band_mags.size
         for i, (idx_lo, idx_hi) in enumerate(self._spec_bin_ranges):
             pooled[i] = float(np.max(band_mags[idx_lo:idx_hi])) if idx_lo < n_band else 0.0
 
-        # Convert magnitude to normalized [0, 1] log scale for crisp spectrogram contrast
-        # -54 dB floor -> 0.0, -2 dB -> 1.0 (adjust slightly higher sensitivity in ultrasonic mode)
-        floor_db = -62.0 if self.profile.name == "ultrasonic" else -54.0
-        ceil_db = -4.0 if self.profile.name == "ultrasonic" else -2.0
+        floor_db = -66.0 if self.profile.name == "ultrasonic" else -60.0
+        ceil_db = -6.0 if self.profile.name == "ultrasonic" else -3.0
         db = 20.0 * np.log10(np.maximum(pooled, 1e-6))
         norm_spec = np.clip((db - floor_db) / (ceil_db - floor_db), 0.0, 1.0)
 
-        # Tone detection with adaptive threshold + tonal dominance check
+        # Pick symbol with the highest LOCAL SNR (robust against room rumble tilt & speaker roll-off!)
         threshold = self._effective_threshold()
-        best_sym = max(sym_energies, key=sym_energies.get)  # type: ignore[arg-type]
+        ordered = sorted(("0", "1", "SYNC"), key=lambda s: sym_snrs[s], reverse=True)
+        best_sym = ordered[0]
+        runner_sym = ordered[1]
         best_mag = sym_energies[best_sym]
+        best_snr = sym_snrs[best_sym]
+        runner_snr = sym_snrs[runner_sym]
+        runner_mag = sym_energies[runner_sym]
 
-        # Check peak frequency falls within ±tolerance_hz of best_sym AND dominates band floor
-        target_freq = self.profile.symbol_freqs[best_sym]
-        within_tol = abs(peak_freq - target_freq) <= self.profile.tolerance_hz
-        tonal_snr = peak_mag / band_median
+        snr_gate = self.profile.min_local_snr * max(0.65, min(1.8, self.threshold_scale ** 0.45))
 
+        # Accept symbol if it clears amplitude floor, local SNR gate, AND beats runner-up cleanly
         detected: Optional[str] = None
-        if within_tol and best_mag >= threshold and tonal_snr >= 4.2:
+        if (
+            best_mag >= threshold
+            and best_snr >= snr_gate
+            and best_snr >= max(runner_snr * 1.40, runner_snr + 1.0)
+            and best_mag >= runner_mag * 1.15
+        ):
             detected = best_sym
-            # Ensure we only match the strongest tone if peak is genuinely there
+            peak_freq = sym_peaks_hz[best_sym]
+            peak_mag = best_mag
         else:
-            # Update noise floor slowly using quiet frames (never jump up on loud bursts)
-            alpha = 0.06 if peak_mag < self._noise_floor * 2.5 else 0.008
+            peak_freq = global_peak_freq
+            peak_mag = global_peak_mag
+            # Track slow noise floor using quiet frames (never jump on loud bursts)
+            band_med = float(np.median(band_mags))
+            alpha = 0.05 if band_med < self._noise_floor * 2.5 else 0.01
             self._noise_floor = (1.0 - alpha) * self._noise_floor + alpha * min(
-                peak_mag, self.profile.min_threshold * 2.0
+                band_med * 1.8, self.profile.min_threshold * 2.2
             )
 
+        snr_db = float(20.0 * np.log10(max(best_snr, 1.0))) if best_snr > 0 else 0.0
+
         # Normalize overall signal level meter (0..1)
-        level_floor = -58.0 if self.profile.name == "ultrasonic" else -50.0
+        level_floor = -62.0 if self.profile.name == "ultrasonic" else -56.0
         level_db = 20.0 * np.log10(max(peak_mag, 1e-6))
-        signal_level = float(np.clip((level_db - level_floor) / (-2.0 - level_floor), 0.0, 1.0))
+        signal_level = float(np.clip((level_db - level_floor) / (-3.0 - level_floor), 0.0, 1.0))
 
         return FrameAnalysis(
             spectrum=[round(float(x), 4) for x in norm_spec],
@@ -485,31 +604,30 @@ class AFSKDecoder:
             signal_level=round(signal_level, 4),
             noise_floor=round(self._noise_floor, 5),
             threshold=round(threshold, 5),
+            snr_db=round(snr_db, 1),
             symbol_energies={k: round(v, 5) for k, v in sym_energies.items()},
+            symbol_snrs={k: round(v, 2) for k, v in sym_snrs.items()},
         )
 
     def _emit_symbol(self, symbol: str, duration_ms: float) -> Optional[DecodedPacket]:
         """Feed a finalized symbol segment into the packet framer."""
-        min_bit_ms = 22.0
-        min_sync_ms = 58.0  # 2x tone_ms in Fast (90ms), Normal (160ms), Slow (280ms)
+        min_bit_ms = 24.0
+        min_sync_ms = 65.0  # 2x tone_ms: Fast (110ms), Normal (180ms), Slow (300ms)
 
         if symbol == "SYNC":
             if duration_ms < min_sync_ms:
                 return None
             if self.state != "RECEIVING":
-                # Start of a new packet
                 self.state = "RECEIVING"
                 self.live_bits = ""
                 self._since_last_symbol_ms = 0.0
                 return None
-            # Already receiving: if no bits yet, treat as preamble continuation/bounce
             if len(self.live_bits) == 0:
+                # Preamble bounce / continuation
                 self._since_last_symbol_ms = 0.0
                 return None
-            # End of packet -> verify CRC and decode UTF-8
             return self._finalize_packet()
 
-        # Bit symbol ("0" or "1")
         if duration_ms < min_bit_ms:
             return None
         if self.state == "RECEIVING":
@@ -536,7 +654,7 @@ class AFSKDecoder:
                 error=f"Invalid bit count ({len(bits)} bits; expected multiple of 8 >= 16).",
             )
             self.state = "CRC_ERROR"
-            self._state_hold_until = time.time() + 4.0
+            self._state_hold_until = time.time() + 4.5
             self._last_packet = pkt
             if self.on_packet:
                 self.on_packet(pkt)
@@ -576,7 +694,7 @@ class AFSKDecoder:
             error=decode_err,
         )
         self.state = state
-        self._state_hold_until = time.time() + 4.0
+        self._state_hold_until = time.time() + 4.5
         self._last_packet = pkt
         if self.on_packet:
             self.on_packet(pkt)
@@ -587,7 +705,9 @@ class AFSKDecoder:
         mag = frame.peak_mag
         emitted_pkt: Optional[DecodedPacket] = None
 
-        min_gap_ms = 8.5  # single hop (~8.7 ms) of clear silence breaks consecutive identical bits
+        # Require ~15 ms (2 consecutive drop frames) to close a symbol, preventing
+        # single-frame acoustic multipath glitches from splitting one bit in half.
+        min_gap_ms = 14.5
 
         if sym is None:
             if self._active_symbol is not None:
@@ -602,7 +722,6 @@ class AFSKDecoder:
             else:
                 self._gap_ms += self._hop_ms
         else:
-            # We heard a valid symbol in this frame
             if self._active_symbol is None:
                 self._active_symbol = sym
                 self._active_ms = self._hop_ms
@@ -611,23 +730,16 @@ class AFSKDecoder:
                 self._in_dip = False
                 self._gap_ms = 0.0
             elif sym == self._active_symbol:
-                # Check for an energy-drop dip inside a held identical tone (handles room echo!)
+                # Clear brief 1-frame dropout if it didn't reach min_gap_ms
                 if self._gap_ms > 0.0:
-                    # Brief single-frame drop that rebounded: treat as gap split if already had decent tone
-                    if self._active_ms >= 28.0 and mag >= self._active_peak_mag * 0.50:
-                        emitted_pkt = self._emit_symbol(self._active_symbol, self._active_ms)
-                        self._active_ms = self._hop_ms
-                        self._active_peak_mag = mag
-                        self._valley_mag = mag
-                        self._in_dip = False
-                        self._gap_ms = 0.0
-                        return emitted_pkt
+                    self._active_ms += self._gap_ms
                     self._gap_ms = 0.0
 
+                # Energy-drop edge detector for reverberant rooms where echoes fill silence gaps
                 if not self._in_dip:
                     if mag > self._active_peak_mag:
                         self._active_peak_mag = mag
-                    elif mag < self._active_peak_mag * 0.42 and self._active_ms >= 25.0:
+                    elif mag < self._active_peak_mag * 0.45 and self._active_ms >= 28.0:
                         self._in_dip = True
                         self._valley_mag = mag
                     self._active_ms += self._hop_ms
@@ -635,7 +747,6 @@ class AFSKDecoder:
                     if mag < self._valley_mag:
                         self._valley_mag = mag
                     if mag >= max(self._valley_mag * 1.55, self._active_peak_mag * 0.62):
-                        # Rebound after dip -> consecutive identical bit edge!
                         emitted_pkt = self._emit_symbol(self._active_symbol, self._active_ms)
                         self._active_ms = self._hop_ms
                         self._active_peak_mag = mag
@@ -656,7 +767,7 @@ class AFSKDecoder:
         # Watchdog timeout if a transmission stops mid-packet
         if self.state == "RECEIVING":
             self._since_last_symbol_ms += self._hop_ms
-            if self._active_symbol is None and self._since_last_symbol_ms > 2200.0:
+            if self._active_symbol is None and self._since_last_symbol_ms > 2400.0:
                 if len(self.live_bits) > 0:
                     emitted_pkt = self._finalize_packet()
                 else:
@@ -702,7 +813,7 @@ class AFSKDecoder:
 
     def flush(self) -> List[DecodedPacket]:
         """Push short trailing silence so a final END SYNC marker gets finalized."""
-        silence = np.zeros(self.window_size * 2, dtype=np.float32)
+        silence = np.zeros(self.window_size * 4, dtype=np.float32)
         _, packets = self.process_samples(silence)
         return packets
 

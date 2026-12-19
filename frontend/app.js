@@ -4,26 +4,32 @@
   const PROFILES = {
     audible: {
       name: "audible",
-      freq0: 1000,
-      freq1: 2000,
-      freqSync: 3000,
-      specMin: 500,
-      specMax: 4000,
+      freq0: 850,
+      freq1: 3000,
+      freqSync: 5550,
+      specMin: 400,
+      specMax: 6500,
+      short0: "850 Hz",
+      short1: "3.0 kHz",
+      shortSync: "5.55 kHz",
     },
     ultrasonic: {
       name: "ultrasonic",
-      freq0: 17000,
+      freq0: 16000,
       freq1: 18000,
-      freqSync: 19000,
-      specMin: 16000,
-      specMax: 20000,
+      freqSync: 20000,
+      specMin: 15000,
+      specMax: 21000,
+      short0: "16 kHz",
+      short1: "18 kHz",
+      shortSync: "20 kHz",
     },
   };
 
   // App state
   let currentMode = "audible";
-  let toneMs = 80;
-  let gapMs = 25;
+  let toneMs = 90;
+  let gapMs = 35;
   let isListening = false;
   let lastPacketId = null;
   let txAnimTimer = null;
@@ -47,6 +53,7 @@
   const transmitBtn = document.getElementById("transmitBtn");
   const transmitBtnLabel = document.getElementById("transmitBtnLabel");
   const loopbackBtn = document.getElementById("loopbackBtn");
+  const beaconBtn = document.getElementById("beaconBtn");
   const txProgressBar = document.getElementById("txProgressBar");
 
   const inputDeviceSelect = document.getElementById("inputDeviceSelect");
@@ -55,6 +62,7 @@
   const sensitivityVal = document.getElementById("sensitivityVal");
 
   const rxPeakFreq = document.getElementById("rxPeakFreq");
+  const rxSnrPill = document.getElementById("rxSnrPill");
   const crcBadge = document.getElementById("crcBadge");
   const det0 = document.getElementById("det0");
   const det1 = document.getElementById("det1");
@@ -165,7 +173,7 @@
     previewCrcHex.textContent = crcHex;
 
     const totalBits = (bytes.length + 1) * 8;
-    const durMs = 100 + toneMs * 2 + gapMs + totalBits * (toneMs + gapMs) + toneMs * 2 + 120;
+    const durMs = 120 + toneMs * 2 + gapMs + totalBits * (toneMs + gapMs) + toneMs * 2 + 160;
     txDurationEst.textContent = `~${(durMs / 1000).toFixed(1)}s`;
 
     const colorizeBits = (bits) =>
@@ -194,9 +202,9 @@
     freqLabel1.textContent = `${p.freq1} Hz`;
     freqLabelSync.textContent = `${p.freqSync} Hz`;
 
-    legend0.textContent = `0 · ${(p.freq0 / 1000).toFixed(0)} kHz`;
-    legend1.textContent = `1 · ${(p.freq1 / 1000).toFixed(0)} kHz`;
-    legendSync.textContent = `SYNC · ${(p.freqSync / 1000).toFixed(0)} kHz`;
+    legend0.textContent = `0 · ${p.short0}`;
+    legend1.textContent = `1 · ${p.short1}`;
+    legendSync.textContent = `SYNC · ${p.shortSync}`;
     bandRangePill.textContent = `${p.specMin}–${p.specMax} Hz`;
 
     renderFrequencyOverlay(p);
@@ -414,24 +422,31 @@
 
     setStatusBadge(t.state);
 
-    // Peak freq & signal meter
+    // Peak freq, SNR & signal meter
     rxPeakFreq.textContent = t.peak_freq ? `${Math.round(t.peak_freq)} Hz` : "0 Hz";
+    if (rxSnrPill) {
+      const snr = typeof t.snr_db === "number" ? t.snr_db : 0;
+      rxSnrPill.textContent = `${snr > 0 ? "+" : ""}${snr.toFixed(1)} dB`;
+    }
     const lvl = Math.max(0, Math.min(1, t.signal_level || 0));
     const pct = Math.round(lvl * 100);
     signalLevelFill.style.width = `${pct}%`;
     signalLevelPct.textContent = `${pct}%`;
 
-    // Glowing symbol detector pods
+    // Glowing symbol detector pods driven by local SNR (looks balanced at both 850 Hz and 5.55 kHz!)
     const det = t.detected_symbol;
     det0.classList.toggle("lit-0", det === "0");
     det1.classList.toggle("lit-1", det === "1");
     detSync.classList.toggle("lit-sync", det === "SYNC");
 
-    const en = t.symbol_energies || {};
-    const scale = currentMode === "ultrasonic" ? 550 : 210;
-    bar0.style.width = `${Math.min(100, Math.round((en["0"] || 0) * scale))}%`;
-    bar1.style.width = `${Math.min(100, Math.round((en["1"] || 0) * scale))}%`;
-    barSync.style.width = `${Math.min(100, Math.round((en["SYNC"] || 0) * scale))}%`;
+    const snrs = t.symbol_snrs || {};
+    const snrToPct = (v) => {
+      if (!v || v <= 1.2) return 0;
+      return Math.min(100, Math.round(((Math.log10(v) * 20) / 34) * 100));
+    };
+    bar0.style.width = `${snrToPct(snrs["0"])}%`;
+    bar1.style.width = `${snrToPct(snrs["1"])}%`;
+    barSync.style.width = `${snrToPct(snrs["SYNC"])}%`;
 
     // Bitstream
     renderBitstream(t.live_bits || "");
@@ -569,7 +584,7 @@
       try {
         await apiPost("/api/mode", { mode: targetMode });
         updateModeLabels(targetMode);
-        showToast(`Switched to ${targetMode === "audible" ? "Audible 1/2/3 kHz" : "Ultrasonic 17/18/19 kHz"}`);
+        showToast(`Switched to ${targetMode === "audible" ? "Audible 0.85/3/5.55 kHz" : "Ultrasonic 16/18/20 kHz"}`);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -642,6 +657,24 @@
     }
   });
 
+  if (beaconBtn) {
+    beaconBtn.addEventListener("click", async () => {
+      const outputDevice = outputDeviceSelect.value === "" ? null : parseInt(outputDeviceSelect.value, 10);
+      beaconBtn.disabled = true;
+      try {
+        const res = await apiPost("/api/test-tone", {
+          mode: currentMode,
+          output_device: outputDevice,
+        });
+        showToast(`Beacon playing: SYNC → 0 → 1 → SYNC (${res.duration_s}s)`);
+        setTimeout(() => { beaconBtn.disabled = false; }, Math.max(400, res.duration_s * 1000));
+      } catch (err) {
+        beaconBtn.disabled = false;
+        showToast(err.message, true);
+      }
+    });
+  }
+
   sensitivitySlider.addEventListener("input", () => {
     sensitivityVal.textContent = `${parseFloat(sensitivitySlider.value).toFixed(1)}×`;
   });
@@ -654,7 +687,7 @@
   });
 
   clearLogBtn.addEventListener("click", () => {
-    decodedLog.innerHTML = `<div class="log-empty">Log cleared. Start the microphone or click <strong>Test Loopback</strong>.</div>`;
+    decodedLog.innerHTML = `<div class="log-empty">Log cleared. Start the microphone or click <strong>Loopback</strong>.</div>`;
     crcBadge.className = "crc-badge crc-idle";
     crcBadge.textContent = "CRC STANDBY";
   });

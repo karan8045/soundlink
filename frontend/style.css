@@ -499,11 +499,11 @@ html, body {
 /* Primary Buttons */
 .tx-actions {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
-  gap: 10px;
+  grid-template-columns: 1.6fr 0.9fr 0.8fr;
+  gap: 8px;
 }
 
-.btn-primary, .btn-secondary {
+.btn-primary, .btn-secondary, .btn-beacon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -542,6 +542,38 @@ html, body {
   background: rgba(245, 158, 11, 0.19);
   box-shadow: 0 0 18px rgba(245, 158, 11, 0.22);
 }
+
+.btn-beacon {
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.1);
+  color: #a7f3d0;
+}
+.btn-beacon:hover {
+  background: rgba(16, 185, 129, 0.2);
+  box-shadow: 0 0 18px rgba(16, 185, 129, 0.22);
+}
+.btn-beacon:disabled, .btn-secondary:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.snr-pill {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.25);
+}
+
+.hw-note {
+  grid-column: span 2;
+  font-size: 0.7rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+  background: rgba(245, 158, 11, 0.07);
+  border: 1px solid rgba(245, 158, 11, 0.2);
+  border-radius: 6px;
+  padding: 6px 9px;
+}
+.hw-note strong { color: #fde68a; }
 
 .tx-progress-track {
   height: 3px;

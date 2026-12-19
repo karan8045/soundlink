@@ -1,13 +1,15 @@
-"""Automated verification tests for SoundLink AFSK modem and FastAPI backend."""
+"""Automated verification tests for SoundLink wideband AFSK modem and FastAPI backend."""
 
 from __future__ import annotations
 
 import unittest
 
 import numpy as np
+from scipy.signal import resample_poly
 
 from backend.modem import (
     AFSKDecoder,
+    PROFILES,
     SAMPLE_RATE,
     crc8,
     encode_message,
@@ -17,19 +19,36 @@ from backend.modem import (
 
 class TestSoundLinkModem(unittest.TestCase):
     def test_crc8_known_vector(self) -> None:
-        # Standard CRC-8/SMBUS check value for b"123456789" is 0xF4
         self.assertEqual(crc8(b"123456789"), 0xF4)
+
+    def test_audible_profiles_have_no_close_harmonics(self) -> None:
+        p = PROFILES["audible"]
+        freqs = [p.freq_0, p.freq_1, p.freq_sync]
+        # Verify adjacent symbols are at least 2 kHz apart
+        self.assertGreaterEqual(p.freq_1 - p.freq_0, 2000.0)
+        self.assertGreaterEqual(p.freq_sync - p.freq_1, 2000.0)
+        # Verify no harmonic (2x..7x) of any lower tone lands near a higher tone
+        for lo in freqs:
+            for hi in freqs:
+                if hi <= lo:
+                    continue
+                for n in range(2, 8):
+                    self.assertGreater(
+                        abs(lo * n - hi),
+                        p.tolerance_hz + 100.0,
+                        f"Harmonic {n}x{lo}={lo*n} too close to {hi}",
+                    )
 
     def test_loopback_audible_all_speeds(self) -> None:
         messages = [
             "HELLO WORLD",
-            "0000",          # lots of consecutive identical bits
-            "~~~~",          # lots of 1s
-            "A",             # single byte
+            "0000",
+            "~~~~",
+            "A",
             "Hi 123!",
-            "Ping 📡",       # multi-byte UTF-8
+            "Ping 📡",
         ]
-        for tone_ms, gap_ms in ((140, 40), (80, 25), (45, 18)):
+        for tone_ms, gap_ms in ((150, 50), (90, 35), (55, 25)):
             for msg in messages:
                 with self.subTest(mode="audible", tone_ms=tone_ms, msg=msg):
                     enc, dec, frames = run_loopback(msg, mode="audible", tone_ms=tone_ms, gap_ms=gap_ms)
@@ -40,7 +59,7 @@ class TestSoundLinkModem(unittest.TestCase):
                     self.assertGreater(len(frames), 10)
 
     def test_loopback_ultrasonic_all_speeds(self) -> None:
-        for tone_ms, gap_ms in ((140, 40), (80, 25), (45, 18)):
+        for tone_ms, gap_ms in ((150, 50), (90, 35), (55, 25)):
             msg = "STEALTH 18k"
             with self.subTest(mode="ultrasonic", tone_ms=tone_ms):
                 enc, dec, _ = run_loopback(msg, mode="ultrasonic", tone_ms=tone_ms, gap_ms=gap_ms)
@@ -51,22 +70,58 @@ class TestSoundLinkModem(unittest.TestCase):
 
     def test_noisy_channel_loopback(self) -> None:
         msg = "NOISE TEST 0011"
-        enc, dec, _ = run_loopback(msg, mode="audible", tone_ms=80, gap_ms=25, noise_level=0.05)
+        enc, dec, _ = run_loopback(msg, mode="audible", tone_ms=90, gap_ms=35, noise_level=0.06)
         self.assertIsNotNone(dec)
         self.assertTrue(dec.crc_valid, dec.error)
         self.assertEqual(dec.decoded_message, msg)
         self.assertEqual(dec.raw_bits, enc.raw_bits)
 
+    def test_quiet_speaker_pickup_across_room(self) -> None:
+        msg = "QUIET RX 00"
+        enc = encode_message(msg, mode="audible", tone_ms=90, gap_ms=35)
+        rng = np.random.default_rng(11)
+        # Only 3% amplitude + gentle ambient room noise
+        rx = (enc.audio * 0.03 + rng.normal(0.0, 0.0012, size=enc.audio.shape)).astype(np.float32)
+
+        decoder = AFSKDecoder(mode="audible", sample_rate=SAMPLE_RATE)
+        pkts = []
+        for i in range(0, len(rx), 1024):
+            _, p = decoder.process_samples(rx[i : i + 1024])
+            pkts.extend(p)
+        pkts.extend(decoder.flush())
+        self.assertTrue(len(pkts) >= 1, "Failed to decode quiet 3% amplitude signal")
+        self.assertTrue(pkts[-1].crc_valid, pkts[-1].error)
+        self.assertEqual(pkts[-1].decoded_message, msg)
+
+    def test_harmonic_distortion_and_low_rumble(self) -> None:
+        msg = "HARMONICS OK"
+        enc = encode_message(msg, mode="audible", tone_ms=90, gap_ms=35)
+        # Nonlinear soft-clipping produces strong 2nd & 3rd harmonics on real laptop speakers
+        distorted = np.tanh(enc.audio * 2.4).astype(np.float32) * 0.35
+        t = np.arange(len(distorted), dtype=np.float64) / SAMPLE_RATE
+        # Add heavy low-frequency fan/AC rumble at 180 Hz and 420 Hz
+        rumble = (0.14 * np.sin(2 * np.pi * 180 * t) + 0.08 * np.sin(2 * np.pi * 420 * t)).astype(np.float32)
+        rx = distorted + rumble
+
+        decoder = AFSKDecoder(mode="audible", sample_rate=SAMPLE_RATE)
+        pkts = []
+        for i in range(0, len(rx), 1024):
+            _, p = decoder.process_samples(rx[i : i + 1024])
+            pkts.extend(p)
+        pkts.extend(decoder.flush())
+        self.assertTrue(len(pkts) >= 1, "Failed to decode distorted + rumble signal")
+        self.assertTrue(pkts[-1].crc_valid, pkts[-1].error)
+        self.assertEqual(pkts[-1].decoded_message, msg)
+
     def test_attenuated_and_reverberant_channel(self) -> None:
         msg = "ECHO 000"
-        enc = encode_message(msg, mode="audible", tone_ms=80, gap_ms=25)
-        # Simulate quiet mic pickup (0.2x) + room echo (0.32x delayed by 18 ms) + noise
-        delay = int(SAMPLE_RATE * 0.018)
-        sig = enc.audio * 0.22
+        enc = encode_message(msg, mode="audible", tone_ms=90, gap_ms=35)
+        delay = int(SAMPLE_RATE * 0.020)
+        sig = enc.audio * 0.18
         echo = np.zeros_like(sig)
-        echo[delay:] = sig[:-delay] * 0.32
+        echo[delay:] = sig[:-delay] * 0.35
         rng = np.random.default_rng(7)
-        rx = (sig + echo + rng.normal(0.0, 0.008, size=sig.shape)).astype(np.float32)
+        rx = (sig + echo + rng.normal(0.0, 0.005, size=sig.shape)).astype(np.float32)
 
         decoder = AFSKDecoder(mode="audible", sample_rate=SAMPLE_RATE)
         pkts = []
@@ -78,19 +133,35 @@ class TestSoundLinkModem(unittest.TestCase):
         self.assertTrue(pkts[-1].crc_valid, pkts[-1].error)
         self.assertEqual(pkts[-1].decoded_message, msg)
 
+    def test_48khz_mic_sample_rate_adaptation(self) -> None:
+        msg = "48KHZ OK"
+        enc = encode_message(msg, mode="audible", tone_ms=90, gap_ms=35, sample_rate=44100)
+        # Resample 44.1 kHz -> 48 kHz (48000/44100 = 160/147)
+        rx_48k = resample_poly(enc.audio, 160, 147).astype(np.float32)
+
+        decoder = AFSKDecoder(mode="audible", sample_rate=44100)
+        decoder.set_sample_rate(48000)
+        pkts = []
+        for i in range(0, len(rx_48k), 1024):
+            _, p = decoder.process_samples(rx_48k[i : i + 1024])
+            pkts.extend(p)
+        pkts.extend(decoder.flush())
+        self.assertTrue(len(pkts) >= 1, "Failed to decode at 48 kHz mic sample rate")
+        self.assertTrue(pkts[-1].crc_valid, pkts[-1].error)
+        self.assertEqual(pkts[-1].decoded_message, msg)
+
     def test_crc_error_detection(self) -> None:
-        enc = encode_message("OK", mode="audible", tone_ms=80, gap_ms=25)
-        # Flip one payload bit by replacing its tone region with a 2000 Hz or 1000 Hz tone
+        enc = encode_message("OK", mode="audible", tone_ms=90, gap_ms=35)
         corrupted = enc.audio.copy()
-        tone_samples = int(SAMPLE_RATE * 0.080)
-        gap_samples = int(SAMPLE_RATE * 0.025)
-        lead_samples = int(SAMPLE_RATE * 0.100)
-        sync_samples = int(SAMPLE_RATE * 0.160)
+        tone_samples = int(SAMPLE_RATE * 0.090)
+        gap_samples = int(SAMPLE_RATE * 0.035)
+        lead_samples = int(SAMPLE_RATE * 0.120)
+        sync_samples = int(SAMPLE_RATE * 0.180)
         first_bit_start = lead_samples + sync_samples + gap_samples
         t = np.arange(tone_samples, dtype=np.float64) / SAMPLE_RATE
-        # Bit 0 of 'O' (0x4F = 01001111) is '0' (1000 Hz); flip it to '1' (2000 Hz)
+        # Flip first bit ('0' at 850 Hz -> '1' at 3000 Hz)
         corrupted[first_bit_start : first_bit_start + tone_samples] = (
-            np.sin(2.0 * np.pi * 2000.0 * t) * 0.75
+            np.sin(2.0 * np.pi * 3000.0 * t) * 0.85
         ).astype(np.float32)
 
         decoder = AFSKDecoder(mode="audible", sample_rate=SAMPLE_RATE)
@@ -111,6 +182,7 @@ class TestSoundLinkModem(unittest.TestCase):
             r = client.get("/")
             self.assertEqual(r.status_code, 200)
             self.assertIn("SoundLink", r.text)
+            self.assertIn("0.85/3/5.55 kHz", r.text)
 
             r = client.get("/style.css")
             self.assertEqual(r.status_code, 200)
@@ -128,7 +200,7 @@ class TestSoundLinkModem(unittest.TestCase):
 
             r = client.post(
                 "/api/loopback",
-                json={"message": "DEMO", "mode": "audible", "tone_ms": 80},
+                json={"message": "DEMO", "mode": "audible", "tone_ms": 90},
             )
             self.assertEqual(r.status_code, 200)
             body = r.json()
@@ -140,6 +212,8 @@ class TestSoundLinkModem(unittest.TestCase):
                 frame = ws.receive_json()
                 self.assertIn("spectrum", frame)
                 self.assertEqual(len(frame["spectrum"]), 160)
+                self.assertIn("snr_db", frame)
+                self.assertIn("symbol_snrs", frame)
                 self.assertIn("state", frame)
                 self.assertIn("peak_freq", frame)
                 self.assertIn("signal_level", frame)

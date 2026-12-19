@@ -34,12 +34,12 @@
           <button id="modeAudible" class="mode-btn active" data-mode="audible" type="button">
             <span class="mode-dot cyan"></span>
             <span>Audible</span>
-            <small>1/2/3 kHz</small>
+            <small>0.85/3/5.55 kHz</small>
           </button>
           <button id="modeUltrasonic" class="mode-btn" data-mode="ultrasonic" type="button">
             <span class="mode-dot amber"></span>
             <span>Ultrasonic</span>
-            <small>17/18/19 kHz</small>
+            <small>16/18/20 kHz</small>
           </button>
         </div>
 
@@ -94,17 +94,17 @@
         <div class="speed-row">
           <span class="field-label">SYMBOL RATE</span>
           <div class="speed-segmented" role="group" aria-label="Transmission speed">
-            <button class="speed-btn" data-speed="slow" data-tone="140" data-gap="40" type="button">
+            <button class="speed-btn" data-speed="slow" data-tone="150" data-gap="50" type="button">
               <span>Slow</span>
-              <small>140 ms</small>
+              <small>150 ms</small>
             </button>
-            <button class="speed-btn active" data-speed="normal" data-tone="80" data-gap="25" type="button">
+            <button class="speed-btn active" data-speed="normal" data-tone="90" data-gap="35" type="button">
               <span>Normal</span>
-              <small>80 ms</small>
+              <small>90 ms</small>
             </button>
-            <button class="speed-btn" data-speed="fast" data-tone="45" data-gap="18" type="button">
+            <button class="speed-btn" data-speed="fast" data-tone="55" data-gap="25" type="button">
               <span>Fast</span>
-              <small>45 ms</small>
+              <small>55 ms</small>
             </button>
           </div>
         </div>
@@ -122,14 +122,21 @@
             <span id="transmitBtnLabel">Transmit via Sound</span>
           </button>
 
-          <button id="loopbackBtn" class="btn-secondary" type="button">
+          <button id="loopbackBtn" class="btn-secondary" type="button" title="Decode directly in memory">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="m17 2 4 4-4 4"/>
               <path d="M3 11v-1a4 4 0 0 1 4-4h14"/>
               <path d="m7 22-4-4 4-4"/>
               <path d="M21 13v1a4 4 0 0 1-4 4H3"/>
             </svg>
-            <span>Test Loopback</span>
+            <span>Loopback</span>
+          </button>
+
+          <button id="beaconBtn" class="btn-beacon" type="button" title="Play SYNC → 0 → 1 → SYNC test tones">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12h3l2-5 4 10 3-8 2 3h6"/>
+            </svg>
+            <span>Beacon</span>
           </button>
         </div>
 
@@ -151,8 +158,9 @@
             </label>
             <label class="hw-field hw-slider">
               <span>THRESHOLD <strong id="sensitivityVal">1.0×</strong></span>
-              <input id="sensitivitySlider" type="range" min="0.4" max="3.0" step="0.1" value="1.0" />
+              <input id="sensitivitySlider" type="range" min="0.2" max="3.0" step="0.1" value="1.0" />
             </label>
+            <div class="hw-note">Tip: On macOS, set Mic Mode to <strong>Standard</strong> (not Voice Isolation) so sine tones aren't filtered out.</div>
           </div>
         </details>
       </section>
@@ -166,6 +174,7 @@
           </div>
           <div class="card-meta">
             <span id="rxPeakFreq" class="mono-pill">0 Hz</span>
+            <span id="rxSnrPill" class="mono-pill snr-pill">0.0 dB</span>
             <span id="crcBadge" class="crc-badge crc-idle">CRC STANDBY</span>
           </div>
         </div>
@@ -174,7 +183,7 @@
         <div class="detector-row" aria-label="Detected tone indicators">
           <div id="det0" class="detector-pod pod-0">
             <div class="pod-top">
-              <span id="freqLabel0" class="pod-freq">1000 Hz</span>
+              <span id="freqLabel0" class="pod-freq">850 Hz</span>
               <span class="pod-arrow">→</span>
               <span class="pod-sym">0</span>
             </div>
@@ -183,7 +192,7 @@
 
           <div id="det1" class="detector-pod pod-1">
             <div class="pod-top">
-              <span id="freqLabel1" class="pod-freq">2000 Hz</span>
+              <span id="freqLabel1" class="pod-freq">3000 Hz</span>
               <span class="pod-arrow">→</span>
               <span class="pod-sym">1</span>
             </div>
@@ -192,7 +201,7 @@
 
           <div id="detSync" class="detector-pod pod-sync">
             <div class="pod-top">
-              <span id="freqLabelSync" class="pod-freq">3000 Hz</span>
+              <span id="freqLabelSync" class="pod-freq">5550 Hz</span>
               <span class="pod-arrow">→</span>
               <span class="pod-sym">SYNC</span>
             </div>
@@ -218,7 +227,7 @@
             <button id="clearLogBtn" class="btn-link" type="button">Clear</button>
           </div>
           <div id="decodedLog" class="decoded-log">
-            <div class="log-empty">Start the microphone or click <strong>Test Loopback</strong> to decode a packet.</div>
+            <div class="log-empty">Start the microphone or click <strong>Loopback</strong> to decode a packet.</div>
           </div>
         </div>
       </section>
@@ -232,10 +241,10 @@
           <h2 class="card-title">Live Scrolling Spectrogram</h2>
         </div>
         <div class="waterfall-meta">
-          <span class="legend-item"><i class="legend-dot c0"></i><span id="legend0">0 · 1.0 kHz</span></span>
-          <span class="legend-item"><i class="legend-dot c1"></i><span id="legend1">1 · 2.0 kHz</span></span>
-          <span class="legend-item"><i class="legend-dot cs"></i><span id="legendSync">SYNC · 3.0 kHz</span></span>
-          <span class="mono-pill" id="bandRangePill">500–4000 Hz</span>
+          <span class="legend-item"><i class="legend-dot c0"></i><span id="legend0">0 · 850 Hz</span></span>
+          <span class="legend-item"><i class="legend-dot c1"></i><span id="legend1">1 · 3.0 kHz</span></span>
+          <span class="legend-item"><i class="legend-dot cs"></i><span id="legendSync">SYNC · 5.55 kHz</span></span>
+          <span class="mono-pill" id="bandRangePill">400–6500 Hz</span>
         </div>
       </div>
 
@@ -262,7 +271,7 @@
           <span id="wsStatusDot" class="ws-dot offline"></span>
           <span id="wsStatusText" class="mono-muted">Telemetry Connecting…</span>
           <span class="mono-sep">·</span>
-          <span class="mono-muted">Hann FFT ±150 Hz</span>
+          <span class="mono-muted">Hann FFT ±250 Hz · Non-Harmonic</span>
         </div>
       </div>
     </section>

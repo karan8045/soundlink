@@ -41,6 +41,7 @@ class AudioEngine:
         self.transmitting: bool = False
         self.input_device: Optional[int] = None
         self.output_device: Optional[int] = None
+        self.input_samplerate: int = SAMPLE_RATE
         self.last_error: Optional[str] = None
 
         self._stream: Optional[object] = None
@@ -168,14 +169,37 @@ class AudioEngine:
                     callback=self._audio_callback,
                 )
                 stream.start()
-            except Exception as exc:
-                self.last_error = str(exc)
-                raise RuntimeError(f"Failed to start microphone stream: {exc}") from exc
+                actual_sr = int(round(stream.samplerate))
+            except Exception as first_exc:
+                # Fallback to device's native default sample rate (e.g. 48 kHz mics / headsets)
+                try:
+                    dev_info = sd.query_devices(target_device, "input")
+                    fallback_sr = int(round(float(dev_info.get("default_samplerate", SAMPLE_RATE))))
+                    stream = sd.InputStream(
+                        samplerate=fallback_sr,
+                        blocksize=1024,
+                        device=target_device,
+                        channels=1,
+                        dtype="float32",
+                        callback=self._audio_callback,
+                    )
+                    stream.start()
+                    actual_sr = int(round(stream.samplerate))
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    raise RuntimeError(f"Failed to start microphone stream: {first_exc} (fallback failed: {exc})") from exc
 
+            self.input_samplerate = actual_sr
+            self.decoder.set_sample_rate(actual_sr)
             self._stream = stream
             self.input_device = target_device
             self.listening = True
-            return {"listening": True, "device": self.input_device, "mode": self.mode}
+            return {
+                "listening": True,
+                "device": self.input_device,
+                "mode": self.mode,
+                "sample_rate": actual_sr,
+            }
 
     def stop_listener(self) -> Dict[str, object]:
         with self._lock:
@@ -193,13 +217,14 @@ class AudioEngine:
 
         return {"listening": False, "mode": self.mode}
 
-    def play_encoded(
+    def play_waveform(
         self,
-        encoded: EncodedPacket,
+        audio: np.ndarray,
+        sample_rate: int = SAMPLE_RATE,
         device: Optional[int] = None,
         blocking: bool = False,
     ) -> None:
-        """Play encoded float32 PCM waveform through the speaker."""
+        """Play a raw float32 mono waveform through the speaker."""
         self._ensure_sounddevice()
 
         with self._lock:
@@ -211,17 +236,18 @@ class AudioEngine:
             target_device = device if device is not None else self.output_device
             self.output_device = target_device
 
+        duration_s = len(audio) / float(sample_rate)
+
         def _worker() -> None:
             try:
                 sd.play(
-                    encoded.audio,
-                    samplerate=encoded.sample_rate,
+                    audio,
+                    samplerate=sample_rate,
                     device=target_device,
                     blocking=False,
                 )
                 start_t = time.monotonic()
-                total_s = encoded.duration_s
-                while time.monotonic() - start_t < total_s + 0.05:
+                while time.monotonic() - start_t < duration_s + 0.05:
                     if self._tx_cancel.is_set():
                         sd.stop()
                         break
@@ -241,6 +267,20 @@ class AudioEngine:
             t = threading.Thread(target=_worker, name="soundlink-tx", daemon=True)
             self._tx_thread = t
             t.start()
+
+    def play_encoded(
+        self,
+        encoded: EncodedPacket,
+        device: Optional[int] = None,
+        blocking: bool = False,
+    ) -> None:
+        """Play encoded float32 PCM waveform through the speaker."""
+        self.play_waveform(
+            encoded.audio,
+            sample_rate=encoded.sample_rate,
+            device=device,
+            blocking=blocking,
+        )
 
     def stop_playback(self) -> None:
         self._tx_cancel.set()
@@ -297,7 +337,10 @@ class AudioEngine:
                         "signal_level": frame.signal_level,
                         "noise_floor": frame.noise_floor,
                         "threshold": frame.threshold,
+                        "snr_db": frame.snr_db,
                         "symbol_energies": frame.symbol_energies,
+                        "symbol_snrs": frame.symbol_snrs,
+                        "sample_rate": self.input_samplerate,
                         "state": (
                             pkt_dict["state"]
                             if (is_last and pkt_dict is not None)
@@ -360,7 +403,10 @@ class AudioEngine:
                 "signal_level": signal_level,
                 "noise_floor": frame.noise_floor,
                 "threshold": frame.threshold,
+                "snr_db": frame.snr_db if self.listening else 0.0,
                 "symbol_energies": sym_energies,
+                "symbol_snrs": frame.symbol_snrs if self.listening else {"0": 0.0, "1": 0.0, "SYNC": 0.0},
+                "sample_rate": self.input_samplerate,
                 "state": state,
                 "live_bits": live_bits,
                 "decoded_message": pkt["decoded_message"] if pkt else None,
