@@ -5,13 +5,13 @@
     audible: {
       name: "audible",
       freq0: 850,
-      freq1: 3000,
-      freqSync: 5550,
+      freq1: 2150,
+      freqSync: 3700,
       specMin: 400,
-      specMax: 6500,
+      specMax: 4500,
       short0: "850 Hz",
-      short1: "3.0 kHz",
-      shortSync: "5.55 kHz",
+      short1: "2.15 kHz",
+      shortSync: "3.7 kHz",
     },
     ultrasonic: {
       name: "ultrasonic",
@@ -64,6 +64,9 @@
   const rxPeakFreq = document.getElementById("rxPeakFreq");
   const rxSnrPill = document.getElementById("rxSnrPill");
   const crcBadge = document.getElementById("crcBadge");
+  const diagMicRms = document.getElementById("diagMicRms");
+  const diagSyncHits = document.getElementById("diagSyncHits");
+  const diagEvent = document.getElementById("diagEvent");
   const det0 = document.getElementById("det0");
   const det1 = document.getElementById("det1");
   const detSync = document.getElementById("detSync");
@@ -448,6 +451,25 @@
     bar1.style.width = `${snrToPct(snrs["1"])}%`;
     barSync.style.width = `${snrToPct(snrs["SYNC"])}%`;
 
+    // Live RX diagnostics strip
+    if (diagMicRms && diagSyncHits && diagEvent) {
+      if (!t.listening && t.source !== "loopback") {
+        diagMicRms.textContent = "OFF";
+        diagMicRms.className = "";
+      } else {
+        const rms = typeof t.input_rms === "number" ? t.input_rms : 0;
+        if (rms < 0.0002) {
+          diagMicRms.textContent = "SILENT";
+          diagMicRms.className = "silent";
+        } else {
+          diagMicRms.textContent = rms.toFixed(3);
+          diagMicRms.className = "live";
+        }
+      }
+      diagSyncHits.textContent = String(t.sync_hits || 0);
+      diagEvent.textContent = t.last_event || (t.listening ? "Awaiting SYNC marker…" : "Click Start Mic to listen");
+    }
+
     // Bitstream
     renderBitstream(t.live_bits || "");
 
@@ -584,7 +606,7 @@
       try {
         await apiPost("/api/mode", { mode: targetMode });
         updateModeLabels(targetMode);
-        showToast(`Switched to ${targetMode === "audible" ? "Audible 0.85/3/5.55 kHz" : "Ultrasonic 16/18/20 kHz"}`);
+        showToast(`Switched to ${targetMode === "audible" ? "Audible 0.85/2.15/3.7 kHz" : "Ultrasonic 16/18/20 kHz"}`);
       } catch (err) {
         showToast(err.message, true);
       }

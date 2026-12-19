@@ -1,13 +1,13 @@
 """Core AFSK (Audio Frequency-Shift Keying) modulation and demodulation engine.
 
-Designed for maximum real-world speaker-to-microphone reliability using
-wideband, non-harmonic frequency spacing (zero harmonic collisions up to the 7th):
+Designed for maximum real-world speaker-to-microphone AND phone-recording reliability
+using wideband, non-harmonic frequency spacing:
 
-- audible (default):
+- audible (default — survives even 8 kHz phone/voice-memo compression):
     0    =  850 Hz
-    1    = 3000 Hz  (2,150 Hz above 0)
-    SYNC = 5550 Hz  (2,550 Hz above 1, 4,700 Hz total spread)
-    Spectrum band: 400-6500 Hz, tolerance: ±250 Hz
+    1    = 2150 Hz  (1,300 Hz above 0)
+    SYNC = 3700 Hz  (1,550 Hz above 1, 2,850 Hz total spread)
+    Spectrum band: 400-4500 Hz, tolerance: ±200 Hz
 
 - ultrasonic (stealth):
     0    = 16000 Hz
@@ -77,18 +77,18 @@ class FrequencyProfile:
 PROFILES: Dict[ModeName, FrequencyProfile] = {
     "audible": FrequencyProfile(
         name="audible",
-        label="Audible (0.85/3.0/5.55 kHz)",
+        label="Audible (0.85/2.15/3.7 kHz)",
         freq_0=850.0,
-        freq_1=3000.0,
-        freq_sync=5550.0,
+        freq_1=2150.0,
+        freq_sync=3700.0,
         spec_min=400.0,
-        spec_max=6500.0,
-        tolerance_hz=250.0,
-        min_threshold=0.004,
-        tx_gain_0=0.78,
-        tx_gain_1=0.86,
+        spec_max=4500.0,
+        tolerance_hz=200.0,
+        min_threshold=0.0025,
+        tx_gain_0=0.80,
+        tx_gain_1=0.85,
         tx_gain_sync=0.92,
-        min_local_snr=3.8,
+        min_local_snr=3.0,
     ),
     "ultrasonic": FrequencyProfile(
         name="ultrasonic",
@@ -99,11 +99,11 @@ PROFILES: Dict[ModeName, FrequencyProfile] = {
         spec_min=15000.0,
         spec_max=21000.0,
         tolerance_hz=250.0,
-        min_threshold=0.002,
+        min_threshold=0.0015,
         tx_gain_0=0.85,
         tx_gain_1=0.90,
         tx_gain_sync=0.95,
-        min_local_snr=3.2,
+        min_local_snr=2.8,
     ),
 }
 
@@ -428,11 +428,11 @@ class AFSKDecoder:
             sig_mask = (self._freqs >= (freq - p.tolerance_hz)) & (
                 self._freqs <= (freq + p.tolerance_hz)
             )
-            # Local guard-ring noise mask around each tone (±850 Hz, excluding ±310 Hz core)
-            # gives per-symbol SNR resistant to low-frequency rumble & tilt!
+            # Local guard-ring noise mask around each tone (±700 Hz, excluding ±260 Hz core)
+            # gives per-symbol SNR resistant to low-frequency rumble & speaker tilt!
             noise_mask = (
-                (self._freqs >= max(p.spec_min, freq - 850.0))
-                & (self._freqs <= min(p.spec_max, freq + 850.0))
+                (self._freqs >= max(p.spec_min, freq - 700.0))
+                & (self._freqs <= min(p.spec_max, freq + 700.0))
                 & ~((self._freqs >= (freq - (p.tolerance_hz + 60.0))) & (self._freqs <= (freq + (p.tolerance_hz + 60.0))))
             )
             self._sym_masks[sym] = sig_mask
@@ -456,7 +456,7 @@ class AFSKDecoder:
         if new_profile.name != self.profile.name:
             self.profile = new_profile
             self._setup_profile_masks()
-        self.reset_state(keep_mode=True)
+            self.reset_state(keep_mode=True)
 
     def set_threshold_scale(self, scale: float) -> None:
         self.threshold_scale = max(0.2, min(4.0, float(scale)))
@@ -483,6 +483,11 @@ class AFSKDecoder:
         self._since_last_symbol_ms: float = 0.0
         self._state_hold_until: float = 0.0
         self._last_packet: Optional[DecodedPacket] = None
+
+        # Live diagnostics so users can immediately tell if mic sees tones / SYNC
+        self.input_rms: float = 0.0
+        self.sync_hits: int = 0
+        self.last_event: str = "Awaiting SYNC marker…"
 
         # Latest telemetry snapshot
         self.last_frame = FrameAnalysis(
@@ -573,8 +578,8 @@ class AFSKDecoder:
         if (
             best_mag >= threshold
             and best_snr >= snr_gate
-            and best_snr >= max(runner_snr * 1.40, runner_snr + 1.0)
-            and best_mag >= runner_mag * 1.15
+            and best_snr >= max(runner_snr * 1.28, runner_snr + 0.7)
+            and best_mag >= runner_mag * 1.08
         ):
             detected = best_sym
             peak_freq = sym_peaks_hz[best_sym]
@@ -611,20 +616,23 @@ class AFSKDecoder:
 
     def _emit_symbol(self, symbol: str, duration_ms: float) -> Optional[DecodedPacket]:
         """Feed a finalized symbol segment into the packet framer."""
-        min_bit_ms = 24.0
-        min_sync_ms = 65.0  # 2x tone_ms: Fast (110ms), Normal (180ms), Slow (300ms)
+        min_bit_ms = 22.0
+        min_sync_ms = 52.0  # forgiving for clipped/AGC'd phone recordings; still rejects brief blips
 
         if symbol == "SYNC":
             if duration_ms < min_sync_ms:
                 return None
+            self.sync_hits += 1
             if self.state != "RECEIVING":
                 self.state = "RECEIVING"
                 self.live_bits = ""
                 self._since_last_symbol_ms = 0.0
+                self.last_event = f"Start SYNC locked ({int(round(duration_ms))} ms) — receiving bits…"
                 return None
             if len(self.live_bits) == 0:
                 # Preamble bounce / continuation
                 self._since_last_symbol_ms = 0.0
+                self.last_event = f"SYNC continued ({int(round(duration_ms))} ms) — waiting for bits…"
                 return None
             return self._finalize_packet()
 
@@ -633,6 +641,9 @@ class AFSKDecoder:
         if self.state == "RECEIVING":
             self.live_bits += symbol
             self._since_last_symbol_ms = 0.0
+            self.last_event = f"Bit #{len(self.live_bits)} = {symbol} ({int(round(duration_ms))} ms)"
+        else:
+            self.last_event = f"Saw {symbol} tone ({int(round(duration_ms))} ms) — no Start SYNC yet"
         return None
 
     def _finalize_packet(self) -> DecodedPacket:
@@ -654,6 +665,7 @@ class AFSKDecoder:
                 error=f"Invalid bit count ({len(bits)} bits; expected multiple of 8 >= 16).",
             )
             self.state = "CRC_ERROR"
+            self.last_event = f"Partial/bad frame ({len(bits)} bits) — CRC ERROR"
             self._state_hold_until = time.time() + 4.5
             self._last_packet = pkt
             if self.on_packet:
@@ -694,6 +706,11 @@ class AFSKDecoder:
             error=decode_err,
         )
         self.state = state
+        self.last_event = (
+            f"Decoded OK: {decoded_text!r} ({expected_crc:#04x})"
+            if valid
+            else f"CRC ERROR ({len(bits)} bits, exp 0x{expected_crc:02X}, got 0x{received_crc:02X})"
+        )
         self._state_hold_until = time.time() + 4.5
         self._last_packet = pkt
         if self.on_packet:
@@ -739,14 +756,14 @@ class AFSKDecoder:
                 if not self._in_dip:
                     if mag > self._active_peak_mag:
                         self._active_peak_mag = mag
-                    elif mag < self._active_peak_mag * 0.45 and self._active_ms >= 28.0:
+                    elif mag < self._active_peak_mag * 0.52 and self._active_ms >= 28.0:
                         self._in_dip = True
                         self._valley_mag = mag
                     self._active_ms += self._hop_ms
                 else:
                     if mag < self._valley_mag:
                         self._valley_mag = mag
-                    if mag >= max(self._valley_mag * 1.55, self._active_peak_mag * 0.62):
+                    if mag >= max(self._valley_mag * 1.42, self._active_peak_mag * 0.65):
                         emitted_pkt = self._emit_symbol(self._active_symbol, self._active_ms)
                         self._active_ms = self._hop_ms
                         self._active_peak_mag = mag
@@ -785,6 +802,8 @@ class AFSKDecoder:
         chunk = np.asarray(samples, dtype=np.float32)
         if chunk.size == 0:
             return [], []
+
+        self.input_rms = float(np.sqrt(np.mean(chunk * chunk)))
 
         if self._buffer.size == 0:
             self._buffer = chunk.copy()

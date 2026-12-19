@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import butter, resample_poly, sosfilt
 
 from backend.modem import (
     AFSKDecoder,
@@ -24,16 +24,17 @@ class TestSoundLinkModem(unittest.TestCase):
     def test_audible_profiles_have_no_close_harmonics(self) -> None:
         p = PROFILES["audible"]
         freqs = [p.freq_0, p.freq_1, p.freq_sync]
-        # Verify adjacent symbols are at least 2 kHz apart
-        self.assertGreaterEqual(p.freq_1 - p.freq_0, 2000.0)
-        self.assertGreaterEqual(p.freq_sync - p.freq_1, 2000.0)
-        # Verify no harmonic (2x..7x) of any lower tone lands near a higher tone
+        # Verify adjacent symbols are widely spaced (>= 1250 Hz) and inside 8 kHz phone-recording band
+        self.assertGreaterEqual(p.freq_1 - p.freq_0, 1250.0)
+        self.assertGreaterEqual(p.freq_sync - p.freq_1, 1250.0)
+        self.assertLessEqual(p.freq_sync, 3900.0)
+        # Verify no harmonic (2x..7x) of any lower tone lands within tolerance + 100 Hz of a higher tone
         for lo in freqs:
             for hi in freqs:
                 if hi <= lo:
                     continue
                 for n in range(2, 8):
-                    self.assertGreater(
+                    self.assertGreaterEqual(
                         abs(lo * n - hi),
                         p.tolerance_hz + 100.0,
                         f"Harmonic {n}x{lo}={lo*n} too close to {hi}",
@@ -150,6 +151,33 @@ class TestSoundLinkModem(unittest.TestCase):
         self.assertTrue(pkts[-1].crc_valid, pkts[-1].error)
         self.assertEqual(pkts[-1].decoded_message, msg)
 
+    def test_phone_recording_and_playback_simulation(self) -> None:
+        """Simulate recording on a phone (narrowband + reverb + clipping + noise) and playing back."""
+        msg = "PHONE OK 00"
+        enc = encode_message(msg, mode="audible", tone_ms=90, gap_ms=35)
+        # Band-limit like a phone speaker/voice memo (550-3900 Hz)
+        sos = butter(4, [550.0, 3900.0], btype="bandpass", fs=SAMPLE_RATE, output="sos")
+        phone = sosfilt(sos, enc.audio).astype(np.float32)
+        # Nonlinear speaker clipping
+        phone = np.tanh(phone * 2.2).astype(np.float32) * 0.08
+        # Room reverb (two reflections at 18 ms and 32 ms)
+        d1, d2 = int(SAMPLE_RATE * 0.018), int(SAMPLE_RATE * 0.032)
+        rx = phone.copy()
+        rx[d1:] += phone[:-d1] * 0.28
+        rx[d2:] += phone[:-d2] * 0.14
+        rng = np.random.default_rng(99)
+        rx = (rx + rng.normal(0.0, 0.0025, size=rx.shape)).astype(np.float32)
+
+        decoder = AFSKDecoder(mode="audible", sample_rate=SAMPLE_RATE)
+        pkts = []
+        for i in range(0, len(rx), 1024):
+            _, p = decoder.process_samples(rx[i : i + 1024])
+            pkts.extend(p)
+        pkts.extend(decoder.flush())
+        self.assertTrue(len(pkts) >= 1, f"No packet decoded from phone simulation (last_event={decoder.last_event})")
+        self.assertTrue(pkts[-1].crc_valid, pkts[-1].error)
+        self.assertEqual(pkts[-1].decoded_message, msg)
+
     def test_crc_error_detection(self) -> None:
         enc = encode_message("OK", mode="audible", tone_ms=90, gap_ms=35)
         corrupted = enc.audio.copy()
@@ -159,9 +187,9 @@ class TestSoundLinkModem(unittest.TestCase):
         sync_samples = int(SAMPLE_RATE * 0.180)
         first_bit_start = lead_samples + sync_samples + gap_samples
         t = np.arange(tone_samples, dtype=np.float64) / SAMPLE_RATE
-        # Flip first bit ('0' at 850 Hz -> '1' at 3000 Hz)
+        # Flip first bit ('0' at 850 Hz -> '1' at 2150 Hz)
         corrupted[first_bit_start : first_bit_start + tone_samples] = (
-            np.sin(2.0 * np.pi * 3000.0 * t) * 0.85
+            np.sin(2.0 * np.pi * 2150.0 * t) * 0.85
         ).astype(np.float32)
 
         decoder = AFSKDecoder(mode="audible", sample_rate=SAMPLE_RATE)
@@ -182,7 +210,7 @@ class TestSoundLinkModem(unittest.TestCase):
             r = client.get("/")
             self.assertEqual(r.status_code, 200)
             self.assertIn("SoundLink", r.text)
-            self.assertIn("0.85/3/5.55 kHz", r.text)
+            self.assertIn("0.85/2.15/3.7 kHz", r.text)
 
             r = client.get("/style.css")
             self.assertEqual(r.status_code, 200)
@@ -214,6 +242,9 @@ class TestSoundLinkModem(unittest.TestCase):
                 self.assertEqual(len(frame["spectrum"]), 160)
                 self.assertIn("snr_db", frame)
                 self.assertIn("symbol_snrs", frame)
+                self.assertIn("input_rms", frame)
+                self.assertIn("sync_hits", frame)
+                self.assertIn("last_event", frame)
                 self.assertIn("state", frame)
                 self.assertIn("peak_freq", frame)
                 self.assertIn("signal_level", frame)

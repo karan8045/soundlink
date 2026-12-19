@@ -129,9 +129,11 @@ class AudioEngine:
     def set_mode(self, mode: ModeName) -> ModeName:
         profile = resolve_profile(mode)
         with self._lock:
+            changed = profile.name != self.mode
             self.mode = profile.name
             self.decoder.set_mode(profile.name)
-            self._replay_queue.clear()
+            if changed:
+                self._replay_queue.clear()
         return profile.name
 
     def set_sensitivity(self, threshold_scale: float) -> float:
@@ -341,6 +343,13 @@ class AudioEngine:
                         "symbol_energies": frame.symbol_energies,
                         "symbol_snrs": frame.symbol_snrs,
                         "sample_rate": self.input_samplerate,
+                        "input_rms": round(float(frame.peak_mag * 0.7), 4),
+                        "sync_hits": 1 if is_last else 0,
+                        "last_event": (
+                            f"Loopback decoded: {pkt_dict['decoded_message']!r}"
+                            if (is_last and pkt_dict and pkt_dict.get("crc_valid"))
+                            else "Loopback replay in progress…"
+                        ),
                         "state": (
                             pkt_dict["state"]
                             if (is_last and pkt_dict is not None)
@@ -407,6 +416,9 @@ class AudioEngine:
                 "symbol_energies": sym_energies,
                 "symbol_snrs": frame.symbol_snrs if self.listening else {"0": 0.0, "1": 0.0, "SYNC": 0.0},
                 "sample_rate": self.input_samplerate,
+                "input_rms": round(self.decoder.input_rms, 5) if self.listening else 0.0,
+                "sync_hits": self.decoder.sync_hits if self.listening else 0,
+                "last_event": self.decoder.last_event if self.listening else "Microphone stopped",
                 "state": state,
                 "live_bits": live_bits,
                 "decoded_message": pkt["decoded_message"] if pkt else None,

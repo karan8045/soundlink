@@ -27,12 +27,13 @@ Standard laptop speakers and microphones cap out at ~22 kHz (Nyquist limit at 44
 
 | Mode | Bit `0` | Bit `1` | `SYNC` | Min Gap | Waterfall Band |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Audible** *(default)* | `850 Hz` | `3000 Hz` | `5550 Hz` | **`2150 Hz`** | `400–6500 Hz` |
+| **Audible** *(default, phone-safe)* | `850 Hz` | `2150 Hz` | `3700 Hz` | **`1300 Hz`** | `400–4500 Hz` |
 | **Ultrasonic** *(stealth)* | `16000 Hz` | `18000 Hz` | `20000 Hz` | **`2000 Hz`** | `15000–21000 Hz` |
 
 ### Acoustic Reliability Features
 - **Per-symbol local SNR detection:** Compares each tone against its own surrounding guard-ring noise floor (`±850 Hz`), so low-end room rumble or fan noise never blinds `Bit 1` or `SYNC`.
-- **Harmonic-free spacing & `±250 Hz` tolerance:** Eliminates false triggers from nonlinear speaker distortion (`2f`, `3f`).
+- **Phone-recording friendly & harmonic-free:** Audible tones (`850 / 2150 / 3700 Hz`) stay inside even narrowband 8 kHz phone/voice-memo compression while keeping every harmonic (2×–7×) ≥300 Hz away from other symbols (`±200 Hz` tolerance).
+- **Live RX Diagnostics strip:** Displays `MIC` live RMS (immediately flags `SILENT` if macOS mic permission is denied/muted), `SYNC` hit counter, and exact last framing event right inside the Receiver card.
 - **Inter-symbol dominance gate:** Rejects broadband claps, speech, and rustling.
 - **Speaker pre-emphasis:** Slightly boosts higher-frequency tones (`0.78 / 0.86 / 0.92` in Audible; `0.85 / 0.90 / 0.95` in Ultrasonic) to compensate for laptop speaker roll-off.
 - **Multi-frame gap + energy-drop edge detector:** Cleanly splits consecutive identical bits (`00`, `11`) even in echoey rooms.
@@ -57,7 +58,7 @@ Open **http://127.0.0.1:8000** in Chrome or Safari.
 
 ## Demo & Testing
 
-1. **Beacon Sweep:** Click **Start Mic** then **Beacon** to play `SYNC → 0 → 1 → SYNC` and verify all three bands (`850 / 3000 / 5550 Hz`) light up on the waterfall spectrogram.
+1. **Beacon Sweep:** Click **Start Mic** then **Beacon** to play `SYNC → 0 → 1 → SYNC` and verify all three bands (`850 / 2150 / 3700 Hz`) light up on the waterfall spectrogram.
 2. **Software Loopback:** Click **Loopback** to verify encoding, CRC-8, and animated waterfall decoding directly in memory.
 3. **Air-gap Transfer:** Open SoundLink on two laptops (or bounce speaker → mic on one MacBook), click **Start Mic**, and click **Transmit via Sound**.
 4. **Automated Tests:**

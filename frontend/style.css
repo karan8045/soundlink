@@ -744,6 +744,37 @@ html, body {
 }
 .detector-pod.lit-sync .pod-sym, .detector-pod.lit-sync .pod-freq { color: #d1fae5; }
 
+/* Live RX Diagnostics Strip */
+.rx-diag-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(4, 7, 12, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  min-width: 0;
+}
+
+.diag-chip {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  padding-right: 8px;
+  border-right: 1px solid rgba(148, 163, 184, 0.16);
+}
+.diag-chip strong { color: var(--cyan); font-weight: 700; }
+.diag-chip strong.silent { color: var(--rose); }
+.diag-chip strong.live { color: var(--emerald); }
+
+.diag-event {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Live Bitstream */
 .live-bitstream {
   font-family: var(--mono);
