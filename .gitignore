@@ -1,0 +1,16 @@
+# Python virtual environment & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# macOS & editor artifacts
+.DS_Store
+.vscode/
+.idea/
+
+# Environment / local logs
+.env
+*.log

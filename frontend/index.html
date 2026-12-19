@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SoundLink — Acoustic AFSK Telemetry HUD</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="hud-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="2" y="2" width="32" height="32" rx="9" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5"/>
+            <path d="M8 18h3l2.5-7 3.5 14 3.5-10 2.5 5 2-2h3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">SoundLink</div>
+          <div class="brand-sub">LOCAL ACOUSTIC AFSK MODEM · 44.1 kHz</div>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <div id="statusBadge" class="status-badge status-idle" role="status" aria-live="polite">
+          <span class="status-dot"></span>
+          <span id="statusText">Idle</span>
+        </div>
+
+        <div class="mode-toggle" role="group" aria-label="Frequency Mode">
+          <button id="modeAudible" class="mode-btn active" data-mode="audible" type="button">
+            <span class="mode-dot cyan"></span>
+            <span>Audible</span>
+            <small>1/2/3 kHz</small>
+          </button>
+          <button id="modeUltrasonic" class="mode-btn" data-mode="ultrasonic" type="button">
+            <span class="mode-dot amber"></span>
+            <span>Ultrasonic</span>
+            <small>17/18/19 kHz</small>
+          </button>
+        </div>
+
+        <button id="micToggleBtn" class="btn-mic" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" x2="12" y1="19" y2="22"/>
+          </svg>
+          <span id="micToggleLabel">Start Mic</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Two-Column HUD -->
+    <main class="hud-grid">
+      <!-- Transmitter Card (Left) -->
+      <section class="hud-card tx-card">
+        <div class="card-header">
+          <div class="card-title-wrap">
+            <span class="card-eyebrow tx-accent">TX · UPLINK</span>
+            <h2 class="card-title">Transmitter</h2>
+          </div>
+          <div class="card-meta">
+            <span id="txCharCount" class="mono-pill">11 B</span>
+            <span id="txDurationEst" class="mono-pill">~10.4s</span>
+          </div>
+        </div>
+
+        <div class="input-group">
+          <label for="messageInput" class="field-label">PAYLOAD MESSAGE (UTF-8)</label>
+          <textarea
+            id="messageInput"
+            class="message-input"
+            rows="2"
+            maxlength="256"
+            spellcheck="false"
+            placeholder="Type text to transmit via sound waves..."
+          >HELLO WORLD</textarea>
+        </div>
+
+        <!-- Live Binary Frame Preview -->
+        <div class="frame-preview">
+          <div class="preview-header">
+            <span class="field-label">FRAME PREVIEW</span>
+            <span class="crc-tag">CRC-8 <strong id="previewCrcHex">0x00</strong></span>
+          </div>
+          <div id="binaryPreview" class="binary-preview" aria-label="Binary payload preview"></div>
+        </div>
+
+        <!-- Speed Selector -->
+        <div class="speed-row">
+          <span class="field-label">SYMBOL RATE</span>
+          <div class="speed-segmented" role="group" aria-label="Transmission speed">
+            <button class="speed-btn" data-speed="slow" data-tone="140" data-gap="40" type="button">
+              <span>Slow</span>
+              <small>140 ms</small>
+            </button>
+            <button class="speed-btn active" data-speed="normal" data-tone="80" data-gap="25" type="button">
+              <span>Normal</span>
+              <small>80 ms</small>
+            </button>
+            <button class="speed-btn" data-speed="fast" data-tone="45" data-gap="18" type="button">
+              <span>Fast</span>
+              <small>45 ms</small>
+            </button>
+          </div>
+        </div>
+
+        <!-- Transmit Actions -->
+        <div class="tx-actions">
+          <button id="transmitBtn" class="btn-primary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/>
+              <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/>
+              <circle cx="12" cy="12" r="2"/>
+              <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/>
+              <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>
+            </svg>
+            <span id="transmitBtnLabel">Transmit via Sound</span>
+          </button>
+
+          <button id="loopbackBtn" class="btn-secondary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m17 2 4 4-4 4"/>
+              <path d="M3 11v-1a4 4 0 0 1 4-4h14"/>
+              <path d="m7 22-4-4 4-4"/>
+              <path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+            </svg>
+            <span>Test Loopback</span>
+          </button>
+        </div>
+
+        <div class="tx-progress-track" aria-hidden="true">
+          <div id="txProgressBar" class="tx-progress-bar"></div>
+        </div>
+
+        <!-- Compact Hardware / Sensitivity Strip -->
+        <details class="hw-details">
+          <summary>Audio Hardware &amp; Squelch</summary>
+          <div class="hw-grid">
+            <label class="hw-field">
+              <span>INPUT MIC</span>
+              <select id="inputDeviceSelect"></select>
+            </label>
+            <label class="hw-field">
+              <span>OUTPUT SPEAKER</span>
+              <select id="outputDeviceSelect"></select>
+            </label>
+            <label class="hw-field hw-slider">
+              <span>THRESHOLD <strong id="sensitivityVal">1.0×</strong></span>
+              <input id="sensitivitySlider" type="range" min="0.4" max="3.0" step="0.1" value="1.0" />
+            </label>
+          </div>
+        </details>
+      </section>
+
+      <!-- Receiver Card (Right) -->
+      <section class="hud-card rx-card">
+        <div class="card-header">
+          <div class="card-title-wrap">
+            <span class="card-eyebrow rx-accent">RX · DOWNLINK</span>
+            <h2 class="card-title">Receiver</h2>
+          </div>
+          <div class="card-meta">
+            <span id="rxPeakFreq" class="mono-pill">0 Hz</span>
+            <span id="crcBadge" class="crc-badge crc-idle">CRC STANDBY</span>
+          </div>
+        </div>
+
+        <!-- Glowing Frequency Symbol Detector -->
+        <div class="detector-row" aria-label="Detected tone indicators">
+          <div id="det0" class="detector-pod pod-0">
+            <div class="pod-top">
+              <span id="freqLabel0" class="pod-freq">1000 Hz</span>
+              <span class="pod-arrow">→</span>
+              <span class="pod-sym">0</span>
+            </div>
+            <div class="pod-meter"><div id="bar0" class="pod-meter-fill"></div></div>
+          </div>
+
+          <div id="det1" class="detector-pod pod-1">
+            <div class="pod-top">
+              <span id="freqLabel1" class="pod-freq">2000 Hz</span>
+              <span class="pod-arrow">→</span>
+              <span class="pod-sym">1</span>
+            </div>
+            <div class="pod-meter"><div id="bar1" class="pod-meter-fill"></div></div>
+          </div>
+
+          <div id="detSync" class="detector-pod pod-sync">
+            <div class="pod-top">
+              <span id="freqLabelSync" class="pod-freq">3000 Hz</span>
+              <span class="pod-arrow">→</span>
+              <span class="pod-sym">SYNC</span>
+            </div>
+            <div class="pod-meter"><div id="barSync" class="pod-meter-fill"></div></div>
+          </div>
+        </div>
+
+        <!-- Scrolling Live Bitstream -->
+        <div class="bitstream-box">
+          <div class="preview-header">
+            <span class="field-label">LIVE BITSTREAM</span>
+            <span id="rxBitCount" class="mono-muted">0 bits</span>
+          </div>
+          <div id="liveBitstream" class="live-bitstream">
+            <span class="bit-placeholder">Awaiting SYNC marker…</span>
+          </div>
+        </div>
+
+        <!-- Decoded Output Log -->
+        <div class="log-box">
+          <div class="preview-header">
+            <span class="field-label">DECODED MESSAGE LOG</span>
+            <button id="clearLogBtn" class="btn-link" type="button">Clear</button>
+          </div>
+          <div id="decodedLog" class="decoded-log">
+            <div class="log-empty">Start the microphone or click <strong>Test Loopback</strong> to decode a packet.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Full-Width Waterfall Spectrogram -->
+    <section class="hud-card waterfall-card">
+      <div class="waterfall-header">
+        <div class="card-title-wrap">
+          <span class="card-eyebrow wf-accent">RF · SPECTRUM</span>
+          <h2 class="card-title">Live Scrolling Spectrogram</h2>
+        </div>
+        <div class="waterfall-meta">
+          <span class="legend-item"><i class="legend-dot c0"></i><span id="legend0">0 · 1.0 kHz</span></span>
+          <span class="legend-item"><i class="legend-dot c1"></i><span id="legend1">1 · 2.0 kHz</span></span>
+          <span class="legend-item"><i class="legend-dot cs"></i><span id="legendSync">SYNC · 3.0 kHz</span></span>
+          <span class="mono-pill" id="bandRangePill">500–4000 Hz</span>
+        </div>
+      </div>
+
+      <div class="waterfall-stage">
+        <div class="waterfall-canvas-wrap">
+          <canvas id="waterfallCanvas"></canvas>
+          <div id="freqLabelsOverlay" class="freq-labels-overlay" aria-hidden="true"></div>
+          <div class="scan-cursor" aria-hidden="true"></div>
+        </div>
+        <div class="meter-canvas-wrap">
+          <canvas id="meterCanvas"></canvas>
+        </div>
+      </div>
+
+      <div class="signal-footer">
+        <div class="signal-level-wrap">
+          <span class="field-label">SIGNAL</span>
+          <div class="signal-track">
+            <div id="signalLevelFill" class="signal-fill"></div>
+          </div>
+          <span id="signalLevelPct" class="mono-muted">0%</span>
+        </div>
+        <div class="engine-meta">
+          <span id="wsStatusDot" class="ws-dot offline"></span>
+          <span id="wsStatusText" class="mono-muted">Telemetry Connecting…</span>
+          <span class="mono-sep">·</span>
+          <span class="mono-muted">Hann FFT ±150 Hz</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" role="alert" aria-live="assertive"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
